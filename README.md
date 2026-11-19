@@ -2,6 +2,33 @@
 
 一只从互动里长出性格的"自由 AI"终端聊天程序(Go + openai-go Responses API + SQLite/GORM)。
 
+## 目录结构
+
+```
+myai/
+├── cmd/myai/            入口:装配(store/memory/llm 初始化、渠道挂载、命令分发)
+├── internal/
+│   ├── logx/            stderr 日志
+│   ├── prompt/          全部提示词常量
+│   ├── store/           SQLite(GORM):memories/sessions/outbox/todos/schedules/settings 六表及全部读写
+│   ├── memory/          core.md 随身层读写
+│   ├── llm/             模型调用:纯文本 Call、带工具循环 Respond/ToolLoop、看图 Vision
+│   ├── chat/            终端交互聊天(myai 无参数)
+│   ├── image/           表情包库/收图暂存/draw/看图描述
+│   ├── websearch/       anysearch 联网搜索(web_search/read_page)
+│   ├── tools/           工具定义与分发(Run),共 17 个
+│   ├── reflection/      睡前复盘/照镜子
+│   ├── heart/           心跳(快/慢)、主动开口(wake)、定时任务、寒暄闸门
+│   ├── qq/              QQ 渠道:事件接入/发送/富媒体上传/群聊状态机
+│   ├── channel/         aiChannel 接口 + hub(渠道注册/推送)
+│   └── live/            myai live 守护组装
+├── data/(运行时,git 忽略)db、日志、表情包、core.md
+├── .env                 凭据与配置(git 忽略)
+└── go.mod               module myai
+```
+
+依赖方向(全部单向,无环):`qq → heart/reflection/tools/image → llm → store`;跨包协作靠注入(heart.MasterBusyFn、tools.GroupContextFn、llm.Respond 的 runner)。
+
 ## 架构:主体与渠道分离
 
 `myai live` 是唯一常驻入口,AI 主体独立于任何聊天渠道存活:
@@ -17,7 +44,7 @@ myai live(主体守护进程,常驻)
      └─ QQ(目前唯一渠道)
 ```
 
-- 渠道只负责收发消息:实现 `aiChannel` 接口(`name`/`start`/`canPushMaster`/`pushMaster`)即可挂进 hub;QQ 凭据齐全时自动挂载,缺失时 live 照常常驻(仅心跳模式)。
+- 渠道只负责收发消息:实现 `channel.AIChannel` 接口(`Name`/`Start`/`CanPushMaster`/`PushMaster`)即可挂进 hub;QQ 凭据齐全时自动挂载,缺失时 live 照常常驻(仅心跳模式)。
 - 主动开口(wake)不再直绑 QQ:hub 里有能主动找到主人的渠道就经 hub 推送,一个成功即算成功;一个都没有就回落到打印终端。
 - 手动 `myai wake` 也会按配置临时挂载 QQ 渠道用于推送,行为与旧版一致。
 

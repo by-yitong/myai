@@ -1,0 +1,347 @@
+func TestFinishTurnSendsQueuedMemesThenClears(t *testing.T) {
+	setupQQStore(t)
+	dir := setupMemeDir(t, "a-1.jpg", "b-2.jpg")
+	image..ResetQueue()
+	t.Cleanup(image..ResetQueue)
+
+	var texts []string
+	var media []string
+	send := func(text string) error {
+		texts = append(texts, text)
+		return nil
+	}
+	sendMedia := func(path string) error {
+		media = append(media, path)
+		return nil
+	}
+
+	FinishTurn(send, sendMedia, "sess-1", "", nil)
+	if len(media) != 0 {
+		t.Fatalf("空队列不应发图: %v", media)
+	}
+
+	if out := image..QueueMemeForSend("a-1.jpg"); !strings.Contains(out, `"ok"`) {
+		t.Fatalf("入队失败: %s", out)
+	}
+	if out := image..QueueMemeForSend("b-2.jpg"); !strings.Contains(out, `"ok"`) {
+		t.Fatalf("入队失败: %s", out)
+	}
+	FinishTurn(send, sendMedia, "sess-1", "看图", nil)
+	if len(texts) != 1 || texts[0] != "看图" {
+		t.Fatalf("文本应照发: %v", texts)
+	}
+	if len(media) != 2 || media[0] != filepath.Join(dir, "a-1.jpg") || media[1] != filepath.Join(dir, "b-2.jpg") {
+		t.Fatalf("应按序发 2 张图: %v", media)
+	}
+	FinishTurn(send, sendMedia, "sess-1", "再来", nil)
+	if len(media) != 2 || len(texts) != 2 {
+		t.Fatalf("发完应清空队列: %v %v", media, texts)
+	}
+}
+
+func TestAttachmentContextWithoutVisionModel(t *testing.T) {
+	t.Setenv("VISION_MODEL", "")
+	dir := setupMemeDir(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("gifbytes"))
+	}))
+	defer srv.Close()
+
+	img := []byte("gifbytes")
+	staging := expectedStagingName(img, "image/gif")
+	atts := []*dto.MessageAttachment{{URL: srv.URL + "/a.gif", ContentType: "image/gif", FileName: "a.gif"}}
+	want := visionNoModelText + stagingNoteText + staging + "]"
+	if got := qqAttachmentContext(atts); got != want {
+		t.Fatalf("无 VISION_MODEL 应暂存并标注暂存名: %q", got)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, memeStagingDirName, staging))
+	if err != nil || string(data) != "gifbytes" {
+		t.Fatalf("暂存文件内容不对: %q err=%v", data, err)
+	}
+	stagingPath := filepath.Join(dir, memeStagingDirName, staging)
+	fixed := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(stagingPath, fixed, fixed); err != nil {
+		t.Fatalf("设置修改时间失败: %v", err)
+	}
+	if got := qqAttachmentContext(atts); got != want {
+		t.Fatalf("同图二次收到文案应一致: %q", got)
+	}
+	if info, err := os.Stat(stagingPath); err != nil || !info.ModTime().Equal(fixed) {
+		t.Fatalf("同图二次收到不应重写: %v", err)
+	}
+	if n := stagingFileCount(t, dir); n != 1 {
+		t.Fatalf("暂存目录应只有 1 个文件,得到 %d", n)
+	}
+	if got := qqTextWithAttachments("你看这个", atts); got != "你看这个\n"+want {
+		t.Fatalf("应拼进本回合输入: %q", got)
+	}
+	if got := qqTextWithAttachments("", atts); got != want {
+		t.Fatalf("纯图片消息应以图片上下文作为输入: %q", got)
+	}
+	if got := qqTextWithAttachments("纯文字", nil); got != "纯文字" {
+		t.Fatalf("无附件不应改动文本: %q", got)
+	}
+	if got := qqAttachmentContext([]*dto.MessageAttachment{{URL: " ", FileName: "b.jpg"}}); got != "" {
+		t.Fatalf("空 URL 附件应跳过: %q", got)
+	}
+}
+func TestAttachmentContextDownloadFailure(t *testing.T) {
+	t.Setenv("VISION_MODEL", "vision-1")
+	dir := setupMemeDir(t)
+	orig := visionHTTPClient
+	visionHTTPClient = &http.Client{Transport: failingTransport{}}
+	defer func() { visionHTTPClient = orig }()
+
+	atts := []*dto.MessageAttachment{{URL: "https://example.test/x.jpg", ContentType: "image/jpeg"}}
+	if got := qqAttachmentContext(atts); got != visionDownloadFail {
+		t.Fatalf("下载失败应提示: %q", got)
+	}
+	if n := stagingFileCount(t, dir); n != 0 {
+		t.Fatalf("下载失败不应产生暂存,得到 %d 个", n)
+	}
+}
+func TestGroupImageOnlyMessageDispatches(t *testing.T) {
+	setupQQStore(t)
+	t.Setenv("VISION_MODEL", "")
+	setupMemeDir(t)
+	qqMasterOpenID = "master-openid"
+	defer func() { qqMasterOpenID = "" }()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("picbytes"))
+	}))
+	defer srv.Close()
+
+	origLLM := qqGroupLLMFn
+	gotInput := make(chan string, 4)
+	qqGroupLLMFn = func(_, input string) (string, error) {
+		gotInput <- input
+		return "", nil
+	}
+	defer func() { qqGroupLLMFn = origLLM }()
+	resetQQGroups(t)
+	shrinkMergeWindow(t)
+
+	data := &dto.WSGroupATMessageData{
+		ID:          "msg-img1",
+		Content:     "",
+		Author:      &dto.User{ID: "master-openid"},
+		GroupID:     "group-1",
+		Attachments: []*dto.MessageAttachment{{URL: srv.URL + "/pic.jpg", ContentType: "image/jpeg"}},
+	}
+	qqDispatchGroup(data, false)
+	want := visionNoModelText + stagingNoteText + expectedStagingName([]byte("picbytes"), "image/jpeg") + "]"
+	select {
+	case input := <-gotInput:
+		lines := strings.Split(input, "\n")
+		got := strings.TrimPrefix(lines[len(lines)-1], qqGroupSpeakerLabel("master-openid", "", "")+" ")
+		if got != want {
+			t.Fatalf("纯图片群消息应拼图片上下文: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("纯图片 @ 群消息应进合并判断")
+	}
+}
+func TestUploadRichMediaJSONBase64(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "狗00047-真让人头大.jpg")
+	if err := os.WriteFile(path, []byte("jpgdata"), 0o644); err != nil {
+		t.Fatalf("造文件失败: %v", err)
+	}
+
+	var mu sync.Mutex
+	var seen []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+		var body struct {
+			FileType   int    `json:"file_type"`
+			SrvSendMsg bool   `json:"srv_send_msg"`
+			FileData   string `json:"file_data"`
+		}
+		_ = json.Unmarshal(raw, &body)
+		mu.Lock()
+		seen = append(seen, map[string]string{
+			"path":      r.URL.Path,
+			"auth":      r.Header.Get("Authorization"),
+			"file_type": strconv.Itoa(body.FileType),
+			"srv":       strconv.FormatBool(body.SrvSendMsg),
+			"file_data": body.FileData,
+			"raw":       string(raw),
+			"commatype": r.Header.Get("Content-Type"),
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"file_info":"FILE_INFO_X","ttl":300}`))
+	}))
+	defer srv.Close()
+
+	origDomain := constant.APIDomain
+	constant.APIDomain = srv.URL
+	defer func() { constant.APIDomain = origDomain }()
+
+	origToken := qq.tokenSource
+	qq.tokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok-1", TokenType: "QQBot"})
+	defer func() { qq.tokenSource = origToken }()
+	origSandbox := qq.sandbox
+	qq.sandbox = false
+	defer func() { qq.sandbox = origSandbox }()
+
+	info, err := uploadRichMediaMultipart(false, "user-1", path)
+	if err != nil || info != "FILE_INFO_X" {
+		t.Fatalf("C2C 上传应返回 file_info: %q err=%v", info, err)
+	}
+	info, err = uploadRichMediaMultipart(true, "group-9", path)
+	if err != nil || info != "FILE_INFO_X" {
+		t.Fatalf("群上传应返回 file_info: %q err=%v", info, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 {
+		t.Fatalf("应有两次上传,得到 %d", len(seen))
+	}
+	if seen[0]["path"] != "/v2/users/user-1/files" {
+		t.Fatalf("C2C 上传路径不对: %s", seen[0]["path"])
+	}
+	if seen[1]["path"] != "/v2/groups/group-9/files" {
+		t.Fatalf("群上传路径不对: %s", seen[1]["path"])
+	}
+	wantB64 := base64.StdEncoding.EncodeToString([]byte("jpgdata"))
+	for _, req := range seen {
+		if req["file_type"] != "1" {
+			t.Fatalf("file_type 应为 1: %v", req)
+		}
+		if req["srv"] != "false" {
+			t.Fatalf("srv_send_msg 应为 false: %v", req)
+		}
+		if req["file_data"] != wantB64 || !strings.Contains(req["raw"], wantB64) {
+			t.Fatalf("file_data 应为文件内容 base64: %v", req)
+		}
+		if req["auth"] != "QQBot tok-1" {
+			t.Fatalf("Authorization 不对: %s", req["auth"])
+		}
+		if req["commatype"] != "application/json" {
+			t.Fatalf("Content-Type 应是 application/json: %s", req["commatype"])
+		}
+	}
+}
+func TestFinishTurnSkipsOversizeAndContinuesOnError(t *testing.T) {
+	setupQQStore(t)
+	dir := t.TempDir()
+	t.Setenv("MEME_DIR", dir)
+	image..ResetQueue()
+	t.Cleanup(image..ResetQueue)
+
+	big := filepath.Join(dir, "big.jpg")
+	if err := os.WriteFile(big, bytes.Repeat([]byte("x"), qqImageMaxBytes+1), 0o644); err != nil {
+		t.Fatalf("造大文件失败: %v", err)
+	}
+	okFile := filepath.Join(dir, "ok.jpg")
+	if err := os.WriteFile(okFile, []byte("y"), 0o644); err != nil {
+		t.Fatalf("造文件失败: %v", err)
+	}
+	if !enqueueMemePath(big) || !enqueueMemePath(okFile) {
+		t.Fatalf("入队失败")
+	}
+
+	var media []string
+	qqFinishTurn(func(string) error { return nil }, func(path string) error {
+		media = append(media, path)
+		return errors.New("send fail")
+	}, "sess-2", "文本", nil)
+	if len(media) != 1 || media[0] != okFile {
+		t.Fatalf("超 10MB 应跳过,其余继续: %v", media)
+	}
+}
+func TestPostMediaMessageSendsPlainFileInfo(t *testing.T) {
+	var mu sync.Mutex
+	var bodies []map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+		var p map[string]any
+		_ = json.Unmarshal(raw, &p)
+		fi := ""
+		if media, ok := p["media"].(map[string]any); ok {
+			fi, _ = media["file_info"].(string)
+		}
+		seq := ""
+		if v, ok := p["msg_seq"].(float64); ok {
+			seq = strconv.FormatFloat(v, 'f', -1, 64)
+		}
+		mu.Lock()
+		bodies = append(bodies, map[string]string{
+			"path":     r.URL.Path,
+			"msg_type": strconv.FormatFloat(numOrZero(p["msg_type"]), 'f', -1, 64),
+			"fileinfo": fi,
+			"raw":      string(raw),
+			"seq":      seq,
+		})
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+
+	origDomain := constant.APIDomain
+	constant.APIDomain = srv.URL
+	defer func() { constant.APIDomain = origDomain }()
+	origToken := qq.tokenSource
+	qq.tokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "tok-1", TokenType: "QQBot"})
+	defer func() { qq.tokenSource = origToken }()
+
+	if err := postMediaMessage(false, "user-1", "msg-1", "FILE_INFO_PLAIN"); err != nil {
+		t.Fatalf("C2C 发送: %v", err)
+	}
+	if err := postMediaMessage(true, "group-9", "msg-2", "FILE_INFO_PLAIN"); err != nil {
+		t.Fatalf("群发送: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(bodies) != 2 {
+		t.Fatalf("应发送两条,得到 %d", len(bodies))
+	}
+	if bodies[0]["path"] != "/v2/users/user-1/messages" || bodies[1]["path"] != "/v2/groups/group-9/messages" {
+		t.Fatalf("messages 端点路径错误: %+v", bodies)
+	}
+	if bodies[0]["msg_type"] != "7" {
+		t.Fatalf("msg_type 应为 7: %+v", bodies[0])
+	}
+	if bodies[0]["fileinfo"] != "FILE_INFO_PLAIN" || bodies[0]["raw"] == "" || strings.Contains(bodies[0]["raw"], "RklMRV9JTkZPX1BMQUlO") {
+		t.Fatalf("file_info 必须是明文不被 base64: %+v", bodies[0])
+	}
+	if bodies[0]["seq"] == "0" {
+		t.Fatalf("msg_seq 应递增: %+v", bodies[0])
+	}
+}
+
+func TestMountQQChannelRequiresCredentials(t *testing.T) {
+	swapHub(t)
+	t.Setenv("QQ_APPID", "")
+	t.Setenv("QQ_SECRET", "")
+
+	if qq.Mount() {
+		t.Fatalf("凭据缺失时不应挂载 QQ 渠道")
+	}
+	if channel.Find("qq") != nil {
+		t.Fatalf("凭据缺失时 Hub 里不应有 qq 渠道")
+	}
+
+	t.Setenv("QQ_APPID", "app")
+	t.Setenv("QQ_SECRET", "sec")
+	if !qq.Mount() {
+		t.Fatalf("凭据齐全时应挂载 QQ 渠道")
+	}
+	ch := channel.Find("qq")
+	if ch == nil {
+		t.Fatalf("凭据齐全时 Hub 里应有 qq 渠道")
+	}
+	if _, ok := ch.(*qq.QQChannelPlaceholder); !ok {
+		t.Fatalf("挂载的应是 qq.QQChannelPlaceholder 实例: %T", ch)
+	}
+
+	qq.Mount()
+	if Hub.count() != 1 {
+		t.Fatalf("重复挂载应按渠道名去重,实际 %d 个渠道", Hub.count())
+	}
+}
