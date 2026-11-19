@@ -12,6 +12,7 @@ import (
 
 	"myai/internal/image"
 	"myai/internal/logx"
+	"myai/internal/skills"
 	"myai/internal/store"
 	"myai/internal/websearch"
 )
@@ -241,6 +242,47 @@ var Defs = []responses.ToolUnionParam{
 					"url": map[string]any{"type": "string", "description": "网页地址"},
 				},
 				"required": []string{"url"},
+			},
+		},
+	},
+	{
+		OfFunction: &responses.FunctionToolParam{
+			Name:        "read_skill",
+			Description: openai.String("加载一个技能的完整做法。任务和技能索引里某条描述对得上时,先加载再照着做;name 用索引里的技能名"),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "技能名"},
+				},
+				"required": []string{"name"},
+			},
+		},
+	},
+	{
+		OfFunction: &responses.FunctionToolParam{
+			Name:        "skill_save",
+			Description: openai.String("把一套固定做法存成自己的技能,同名会覆盖更新。主人教你\"以后遇到 X 就这么做\"、你们约定了固定格式或套路时存下来,description 写清什么时候该用它"),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name":        map[string]any{"type": "string", "description": "技能名,简短语义名,可中文"},
+					"description": map[string]any{"type": "string", "description": "什么时候用这个技能,一句话"},
+					"content":     map[string]any{"type": "string", "description": "技能正文:具体做法、步骤、格式"},
+				},
+				"required": []string{"name", "content"},
+			},
+		},
+	},
+	{
+		OfFunction: &responses.FunctionToolParam{
+			Name:        "skill_delete",
+			Description: openai.String("删掉一个没用了的技能,主人说某个做法不要了/过时了时用"),
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"name": map[string]any{"type": "string", "description": "技能名"},
+				},
+				"required": []string{"name"},
 			},
 		},
 	},
@@ -595,6 +637,54 @@ func Run(name, argsJSON string) string {
 			return `{"error":"read failed"}`
 		}
 		return out
+	case "read_skill":
+		var args struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || strings.TrimSpace(args.Name) == "" {
+			return `{"error":"invalid arguments"}`
+		}
+		content, err := skills.Read(args.Name)
+		if err != nil {
+			logx.PrintToStderr("read_skill 失败: %v", err)
+			return `{"error":"skill not found"}`
+		}
+		b, err := json.Marshal(map[string]string{"name": strings.TrimSpace(args.Name), "content": content})
+		if err != nil {
+			return `{"error":"db error"}`
+		}
+		return string(b)
+	case "skill_save":
+		var args struct {
+			Name        string `json:"name"`
+			Description string `json:"description"`
+			Content     string `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || strings.TrimSpace(args.Name) == "" || strings.TrimSpace(args.Content) == "" {
+			return `{"error":"invalid arguments"}`
+		}
+		name, err := skills.Save(args.Name, args.Description, args.Content)
+		if err != nil {
+			logx.PrintToStderr("skill_save 失败: %v", err)
+			return `{"error":"save failed"}`
+		}
+		b, err := json.Marshal(map[string]string{"ok": "true", "name": name})
+		if err != nil {
+			return `{"error":"db error"}`
+		}
+		return string(b)
+	case "skill_delete":
+		var args struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(argsJSON), &args); err != nil || strings.TrimSpace(args.Name) == "" {
+			return `{"error":"invalid arguments"}`
+		}
+		if err := skills.Delete(args.Name); err != nil {
+			logx.PrintToStderr("skill_delete 失败: %v", err)
+			return `{"error":"skill not found"}`
+		}
+		return `{"ok":"true"}`
 	default:
 		return `{"error":"unknown tool"}`
 	}

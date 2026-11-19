@@ -20,6 +20,7 @@ import (
 	"myai/internal/logx"
 	"myai/internal/memory"
 	"myai/internal/prompt"
+	"myai/internal/skills"
 	"myai/internal/store"
 )
 
@@ -359,7 +360,7 @@ func qqHandleC2C(openid, msgID, text string) {
 		store.ClearMasterStatus()
 		logx.PrintToStderr("[QQ] 主人来消息了,睡觉状态已清除")
 	}
-	reply, err := qqModelTurn(&p.history, memory.ReadCore()+"\n"+prompt.QQChatRules+"\n"+prompt.QQIdentityMaster, text)
+	reply, err := qqModelTurn(&p.history, memory.ReadCore()+"\n"+skills.Prompt()+prompt.QQChatRules+"\n"+prompt.QQIdentityMaster, text)
 	qqFinishTurn(func(text string) error { return qqSendC2C(openid, msgID, text) }, func(path string) error { return qqSendMediaC2C(openid, msgID, path) }, sessionID, reply, err)
 }
 

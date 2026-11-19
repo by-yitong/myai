@@ -10,6 +10,7 @@ import (
 	"myai/internal/logx"
 	"myai/internal/prompt"
 	"myai/internal/reflection"
+	"myai/internal/skills"
 	"myai/internal/store"
 	"myai/internal/tools"
 )
@@ -311,6 +312,9 @@ func qqGroupSenderNames(text string) []string {
 
 func qqGroupAutoPromptFor(text string) string {
 	prompt := prompt.GroupAutoPrompt
+	if skills := skills.Prompt(); skills != "" {
+		prompt += "\n\n" + skills
+	}
 	if names := qqGroupSenderNames(text); len(names) > 0 {
 		prompt += "\n\n这次打扰你的一批新消息来自:" + strings.Join(names, "、") + "。你是在回这些人的话,回复里的\"你/您\"只能指这些发言人,不要把记录里的其他人当成现在的说话对象。"
 	}

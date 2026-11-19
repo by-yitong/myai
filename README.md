@@ -16,12 +16,14 @@ myai/
 │   ├── chat/            终端交互聊天(myai 无参数)
 │   ├── image/           表情包库/收图暂存/draw/看图描述
 │   ├── websearch/       anysearch 联网搜索(web_search/read_page)
-│   ├── tools/           工具定义与分发(Run),共 17 个
+│   ├── tools/           工具定义与分发(Run),共 20 个
+│   ├── skills/          技能库:加载 skills/ 目录、生成索引、读/存/删技能
 │   ├── reflection/      睡前复盘/照镜子
 │   ├── heart/           心跳(快/慢)、主动开口(wake)、定时任务、寒暄闸门
 │   ├── qq/              QQ 渠道:事件接入/发送/富媒体上传/群聊状态机
 │   ├── channel/         aiChannel 接口 + hub(渠道注册/推送)
 │   └── live/            myai live 守护组装
+├── skills/              技能目录(每技能一个 .md 或 <名>/SKILL.md,frontmatter 写 name/description)
 ├── data/(运行时,git 忽略)db、日志、表情包、core.md
 ├── .env                 凭据与配置(git 忽略)
 └── go.mod               module myai
@@ -108,6 +110,7 @@ myai --help     # 用法说明
 | `VISION_MODEL` | 看图模型名,留空=不看图。详见下方"图片与表情包"一节 |
 | `DRAW_MODEL` | 画图模型名,留空=回退 `MODEL`。详见下方"图片与表情包"一节 |
 | `MEME_DIR` | 表情包目录,默认 `./memes`。详见下方"图片与表情包"一节 |
+| `SKILL_DIR` | 技能目录,默认 `./skills` |
 
 DB_PATH / MEMORY_DIR 支持在 .env 或环境变量里设置,程序内也可用环境变量覆盖,便于测试。
 
@@ -284,6 +287,16 @@ ID 不存在或该待办已是终态(done/dropped)返回 `{"error":"todo not fou
 物理删除一条定时任务。参数 `{"id": 1}`;ID 不存在返回 `{"error":"sched not found"}`,成功返回 `{"id":1}`。
 
 参数 JSON 解析失败或缺必填字段返回 `{"error":"invalid arguments"}`;未知工具名返回 `{"error":"unknown tool"}`(以上六个工具与 memory_search/note 共用此约定)。
+
+### 技能(read_skill / skill_save / skill_delete)
+
+AI 有一套可自己攒的技能库,就是 `skills/` 目录下的 markdown 文件(每技能一份:YAML frontmatter 写 `name`/`description`,正文是具体做法)。每轮对话会把技能索引(名字+描述)注入提示词:任务和某条描述对得上,模型就 `read_skill` 加载正文照着做;正文不进索引,不浪费 token。主人教它一套固定做法、约定了格式或套路时,它用 `skill_save` 存成技能(同名覆盖更新),过时了用 `skill_delete` 删掉。技能名支持中文,非法字符自动转 `-`;删除时目录型技能(`<名>/SKILL.md`)连目录一起删。
+
+- `read_skill` 参数 `{"name":"joke"}`,返回 `{"name":"joke","content":"...正文"}`;不存在返回 `{"error":"skill not found"}`
+- `skill_save` 参数 `{"name":"早报","description":"早安播报的做法","content":"第一步:..."}`,返回 `{"ok":"true","name":"早报"}`
+- `skill_delete` 参数 `{"name":"早报"}`,返回 `{"ok":"true"}`;不存在返回 `{"error":"skill not found"}`
+
+技能是普通 markdown 文件,直接改文件/扔文件进 `skills/` 目录即生效(每轮现读,无需重启)。
 
 ## 睡前复盘的输出契约
 
@@ -483,25 +496,5 @@ C2C 和群消息带附件时,逐张转成文本拼进本回合用户输入,同�
 ```bash
 go build ./...   # 编译
 go vet ./...     # 静态检查
-go test ./...    # 单元测试(core.md 区块更新、工具分发、检索、预算统计、todos/schedules 六工具全分支、meme 搜索/入队/收藏全分支/路径穿越拒绝、draw 假 HTTP 成败分支、收图暂存与降级、富媒体 multipart 上传表单与 URL 断言、回合末发图管线、复盘落库待办、逾期待办触发心跳、定时任务触发/滚动/重试/避让、会话收尾开口、QQ msg_seq/突发会话/身份过滤/wake 推送、心跳抖动与快慢心跳、渠道 hub 并发,全部离线)
-```
-
-## 文件结构
-
-```
-main.go     入口 + 子命令路由 + 用法说明
-live.go     myai live 主体守护进程(挂载渠道 + 心跳 + 等待 Ctrl+C)
-channel.go  aiChannel 渠道接口 + channelHub 注册表 + hubPushMaster 推送分发
-llm.go      客户端初始化 + 聊天循环(带工具、容错)
-tools.go    memory_search / note / todo_* / sched_* / meme_search / send_meme / meme_save / draw 十二个工具定义与分发
-image.go    图片五件套:meme_search 搜索 + 回合级待发队列 + draw 生成 + 收图暂存与识别([图片:...|好图可收藏,暂存名:...]) + meme_save 收藏
-store.go    GORM 初始化 + 五表模型(含 todos/schedules)+ 增删改查
-memory.go   core.md 读写(按 "# 标题" 定位替换区块,缺失则追加)
-reflect.go  睡前复盘(含 todos 识别落库)+ 照镜子
-wake.go     主动开口(预算 + 找理由[牵挂/逾期待办/老话] + 生成 + hub 推送;带心跳用的静默变体)
-heartbeat.go  myai live 的内置心跳(定时任务执行 + 快心跳开口机会 + 慢心跳念头复盘,±20% 抖动)
-qq.go       QQ 渠道(aiChannel 实现:websocket 启动)+ C2C/群消息事件分发 + 收图拼上下文 + 回合末发图
-qq_send.go  QQ openapi 发送封装(文本 + 富媒体 multipart 上传)+ msg_seq 管理 + 按 openid 的会话/历史管理 + 会话收尾开口
-prompt.go   所有提示词常量(含定时任务生成提示词)
-stderr.go   stderr 统一输出
+go test ./...    # 单元测试(core.md 区块更新、工具分发、检索、预算统计、todos/schedules 六工具全分支、技能加载/双布局/frontmatter/存取删/名字清洗、meme 搜索/入队/收藏全分支/路径穿越拒绝、draw 假 HTTP 成败分支、收图暂存与降级、富媒体 multipart 上传表单与 URL 断言、回合末发图管线、复盘落库待办、逾期待办触发心跳、定时任务触发/滚动/重试/避让、会话收尾开口、QQ msg_seq/突发会话/身份过滤/wake 推送、心跳抖动与快慢心跳、渠道 hub 并发,全部离线)
 ```

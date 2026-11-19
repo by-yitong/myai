@@ -159,3 +159,51 @@ func TestOutboxBudgetCount(t *testing.T) {
 		t.Fatalf("store.PendingOutbox 应命中未发送的老话: %+v %v", pending, err)
 	}
 }
+
+func TestRunSkillTools(t *testing.T) {
+	t.Setenv("SKILL_DIR", filepath.Join(t.TempDir(), "skills"))
+
+	if got := Run("read_skill", `{}`); got != `{"error":"invalid arguments"}` {
+		t.Fatalf("缺 name 返回错误: %s", got)
+	}
+	if got := Run("read_skill", `{"name":"不存在"}`); got != `{"error":"skill not found"}` {
+		t.Fatalf("未知技能返回错误: %s", got)
+	}
+	if got := Run("skill_save", `{"name":"早报"}`); got != `{"error":"invalid arguments"}` {
+		t.Fatalf("缺 content 返回错误: %s", got)
+	}
+
+	out := Run("skill_save", `{"name":"早报","description":"早安播报的做法","content":"先问候,再报今天第一件事"}`)
+	var saved struct {
+		OK   string `json:"ok"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal([]byte(out), &saved); err != nil || saved.OK != "true" || saved.Name != "早报" {
+		t.Fatalf("skill_save 返回异常: %s", out)
+	}
+
+	out = Run("read_skill", `{"name":"早报"}`)
+	var loaded struct {
+		Name    string `json:"name"`
+		Content string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(out), &loaded); err != nil || loaded.Content != "先问候,再报今天第一件事" {
+		t.Fatalf("read_skill 读不到刚存的技能: %s", out)
+	}
+
+	out = Run("skill_save", `{"name":"早报","content":"新版做法"}`)
+	if !strings.Contains(out, `"ok":"true"`) {
+		t.Fatalf("同名覆盖应成功: %s", out)
+	}
+	out = Run("read_skill", `{"name":"早报"}`)
+	if !strings.Contains(out, "新版做法") {
+		t.Fatalf("覆盖后应读到新正文: %s", out)
+	}
+
+	if got := Run("skill_delete", `{"name":"早报"}`); got != `{"ok":"true"}` {
+		t.Fatalf("skill_delete 失败: %s", got)
+	}
+	if got := Run("skill_delete", `{"name":"早报"}`); got != `{"error":"skill not found"}` {
+		t.Fatalf("重复删除返回错误: %s", got)
+	}
+}

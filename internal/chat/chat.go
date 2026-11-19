@@ -15,6 +15,7 @@ import (
 	"myai/internal/memory"
 	"myai/internal/prompt"
 	"myai/internal/reflection"
+	"myai/internal/skills"
 	"myai/internal/store"
 	"myai/internal/tools"
 )
@@ -73,7 +74,7 @@ func turn(sessionID, userText string) error {
 	history = append(history, responses.ResponseInputItemParamOfMessage(userText, responses.EasyInputMessageRoleUser))
 	store.LogSession(sessionID, "user", userText)
 
-	text, err := llm.Respond(&history, memory.ReadCore()+"\n"+prompt.ChatRules, tools.Defs, tools.Run, maxToolRounds)
+	text, err := llm.Respond(&history, memory.ReadCore()+"\n"+skills.Prompt()+prompt.ChatRules, tools.Defs, tools.Run, maxToolRounds)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "调用模型失败: %v\n", err)
 		return err
