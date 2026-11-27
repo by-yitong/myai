@@ -24,7 +24,7 @@ myai/
 │   ├── channel/         aiChannel 接口 + hub(渠道注册/推送)
 │   └── live/            myai live 守护组装
 ├── skills/              技能目录(每技能一个 .md 或 <名>/SKILL.md,frontmatter 写 name/description)
-├── data/(运行时,git 忽略)db、日志、表情包、core.md
+├── 运行时文件           git 忽略,不入库:myai.db、live.log、memes/(表情包)、memory/(core.md)、编译产物 myai
 ├── .env                 凭据与配置(git 忽略)
 └── go.mod               module myai
 ```
